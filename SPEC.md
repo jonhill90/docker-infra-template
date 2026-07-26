@@ -66,6 +66,65 @@ there is working code to port: `Hill90/scripts/vault.sh` (881 lines),
 `Hill90/platform/vault/`, `Hill90/deploy/compose/prod/docker-compose.vault.yml`,
 and the design in `Hill90/docs/architecture/secrets-model.md`.
 
+#### Two traps to carry over when this tier is built
+
+Both were hit for real on the reference deployment in July 2026. Neither is
+obvious from the documentation, and both are cheap to avoid if you know.
+
+**1. Revoking the root token before the vault is configured is a one-way door.**
+
+Revoking root once setup is complete is correct practice, and on HashiCorp
+Vault it is recoverable — `vault operator generate-root` regenerates one from a
+quorum of unseal keys. **On OpenBao 2.5.3 and later it is not.** The
+unauthenticated root-generation endpoints are disabled by default
+(`disable_unauthed_generate_root_endpoints` defaults to `true`), so
+`bao operator generate-root` returns **403**. With no other sudo-capable token,
+there is no supported route back to root and the vault can never be configured.
+
+Verified against OpenBao 2.6.1 — 403 with a root token still valid, 403 after
+revocation, and 403 with the flag set both inside the `listener` block and at
+top level, while `/v1/sys/seal-status` returned 200 throughout, so the listener
+itself was fine.
+
+The failure is quiet and looks like success: the vault comes up, reports
+healthy, unseals, and passes every health check — while being permanently
+unconfigurable. No policies, no AppRoles, no KV, no sync token, ever. The
+reference deployment sat in exactly that state, green, until someone tried to
+mint a token.
+
+**Correct ordering, and it must be enforced in code rather than documented:**
+
+```
+init  ->  unseal  ->  setup  ->  seed  ->  setup-sync-token  ->  revoke-root
+                                                                 ^ last, and
+                                                                   only last
+```
+
+Any automation that initializes a vault must default to *leaving the root token
+in place*, at `0600` owned by the deploy user, and revoke it as a separate,
+explicit step once the vault is configured. Defaulting to revoke-on-init is the
+trap.
+
+**2. The `file` storage backend is a dead end — do not ship it as the default.**
+
+`Hill90/platform/vault/config.hcl` uses `storage "file"`. OpenBao logs on every
+start:
+
+```
+[WARN] storage.file: the file physical backend is deprecated;
+use bao operator migrate to move to a supported storage backend by v2.7.0
+```
+
+It is **removed in v2.7.0**. Worse, Hill90's compose pins
+`ghcr.io/openbao/openbao:2` — a floating major tag — so the removal arrives on a
+routine image pull rather than a deliberate upgrade, and the vault simply fails
+to start.
+
+This tier should use `raft` (integrated storage) from the outset, which is
+single-node friendly and is the supported path, and should pin a minor tag
+rather than a floating major one. Porting `config.hcl` verbatim would ship a
+known expiry date.
+
 ### 1.4 Configuration: one file, parameterized everything, fail fast
 
 A single `.env` — with a committed, fully commented `.env.example` — is the only
@@ -760,3 +819,115 @@ nicety to a v1 requirement: the check runs in CI *and* is what
 One caveat inherited from their anti-pattern list: Hill90's schema file is
 simultaneously a CI input and a runtime bind mount. The template's equivalent
 must be CI-and-preflight input only, never mounted into a container.
+
+---
+
+## 12. Comparison with the reference implementation's local-dev work
+
+After this template was extracted, the reference deployment independently built
+a local-development mode (its JON-41/42/43). The two solve overlapping problems
+and the influence ran both ways — it adopted this repository's
+`check_env_surface.py` wholesale. What follows is what was taken back, and what
+was deliberately not.
+
+### Adopted: teardown that never deletes data
+
+It ships `local.sh down` (containers and networks, volumes kept) and
+`local.sh reset` (down, then delete volumes, after a prompt). This template had
+**no teardown at all** — the only documented way to stop a stack was raw
+`docker compose down`, which takes `-v` and will happily delete a Grafana
+database or a Let's Encrypt account key if someone reaches for it.
+
+Now `ops.sh down` / `ops.sh reset`, with the same split:
+
+- `down` never touches volumes. That is the entire point, so it is stated in
+  the help text, the command output, and a comment on the function.
+- `reset` requires typing the project name, and points at `backup.sh` first.
+- Networks are removed only on a full `down`, and only when nothing is
+  attached — otherwise it warns and leaves them. Dropping a network while
+  another stack is on it would strand that stack, and Docker's own "network in
+  use" error is easy to swallow and mistake for success.
+
+### Adopted: parameterized host ports
+
+Its compose exposes `${HTTP_PORT:-80}` / `${HTTPS_PORT:-443}`. This template
+hardcoded `80:443`, which is the direct cause of a failure already documented
+in `docs/reference/configuration.md`: renaming `PROJECT_NAME` produces a
+*parallel* deployment, and the new Traefik cannot start because the old one
+holds the ports. Docker reports that as a port allocation failure, which does
+not obviously point at the other deployment.
+
+### Not adopted: "current prod value as the default"
+
+Its pattern is `${NETWORK_PREFIX:-hill90}`, `${VOLUME_PREFIX:-prod}` — every
+production value present as a default so one set of compose files serves both
+production and local dev.
+
+That is right for a live repository, where the default must preserve existing
+behaviour or a deploy silently renames live resources. It is wrong here, for
+two reasons:
+
+1. **There is no production value to default to.** A template has no incumbent
+   deployment; `hill90` is precisely the string this repository exists to
+   remove.
+2. **Defaulting the identity values would defeat preflight.** `PROJECT_NAME`,
+   `BASE_DOMAIN`, `ACME_EMAIL` and `DATA_ROOT` are deliberately *required*, and
+   `preflight.sh` rejects the placeholders, so an unconfigured stack cannot
+   reach a deploy. Giving them defaults would let someone deploy a stack named
+   after the template.
+
+The template's equivalent is one level up: everything derives from
+`PROJECT_NAME`, so a single variable renames networks, volumes and containers
+together, and there is no separate prefix to keep consistent. Defaults are used
+where a sensible generic one exists — image tags, retention, memory limits,
+ports — and withheld where the correct value is unknowable.
+
+### Found while doing this: Traefik reads the whole Docker socket
+
+Running the verification suite alongside another stack on the same machine made
+every HTTPS route return 404, while HTTP→HTTPS redirects still worked. The
+cause was only visible in Traefik's own log:
+
+```
+error | Router defined multiple times with different configurations
+        in [traefik-...] | traefik
+```
+
+Traefik's Docker provider reads **every** container on the host, not just the
+compose project it was started by. Another stack using the same router names —
+`traefik`, `portainer`, `grafana`, which are the obvious names — makes Traefik
+discard *both* definitions, and the affected hostnames 404 with nothing in the
+response explaining why. `providers.docker.network` does not help: it scopes
+which network is used to *reach* a container, not whose labels are read.
+
+Fixed with a provider constraint. Every routed service carries
+`infra-template.project: ${PROJECT_NAME}`, and Traefik is started with:
+
+```
+TRAEFIK_PROVIDERS_DOCKER_CONSTRAINTS: Label(`infra-template.project`,`${PROJECT_NAME}`)
+```
+
+so it ignores anything that is not this deployment's. Two copies of this
+template, or this template beside something unrelated, now coexist.
+
+**The obvious alternative does not work.** Namespacing the router names —
+`traefik.http.routers.${PROJECT_NAME}-grafana.rule` — fails, because Compose
+substitutes variables in label *values* but **not in label keys**. The router
+name stays the literal `${PROJECT_NAME}-grafana` while the router's `service`
+value substitutes normally, so the reference points at a service that does not
+exist and the route 404s. Verified: the dashboard came back as `401` (its
+service is the internal API, so it survived) while Portainer stayed `404`.
+
+`scripts/verify-functional.sh` also now binds `18080`/`18443` rather than
+`80`/`443`, so it cannot contend with anything else on the machine.
+
+### Not adopted: a separate local-mode entry point
+
+It has `local.sh` alongside `deploy.sh`, and `.env.local` alongside `.env`,
+because it must not disturb a live production deployment.
+
+This template has one path. `.env` is the only configuration file, and
+`scripts/verify-functional.sh` exercises the real `deploy.sh` against a
+disposable project rather than a parallel local mode. Adding a second entry
+point would mean two code paths to keep in step, and the one that is not
+deployed daily is the one that rots.

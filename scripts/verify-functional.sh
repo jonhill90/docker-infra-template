@@ -37,6 +37,13 @@ VERIFY_ENV="$PROJECT_ROOT/.env.verify"
 VERIFY_SECRETS="$PROJECT_ROOT/secrets/verify.enc.env"
 VERIFY_DATA="$PROJECT_ROOT/.verifydata"
 DOMAIN="localtest.me"
+
+# Deliberately NOT 80/443. Any other stack on the machine — a colleague's, a
+# previous run, the reference deployment's local mode — holds those, and
+# Traefik then cannot bind, every route 404s, and the failure looks like a
+# routing bug rather than a port clash. This also dogfoods HTTP_PORT/HTTPS_PORT.
+HTTP_PORT=18080
+HTTPS_PORT=18443
 GRAFANA_PASS="verify-grafana-pass"
 
 # Let's Encrypt REJECTS example.com as a contact address ("forbidden domain").
@@ -159,6 +166,8 @@ write_env() {
         -e "s|^DATA_ROOT=.*|DATA_ROOT=${VERIFY_DATA}|" \
         -e "s|^PRIVATE_ADMIN_ENABLED=.*|PRIVATE_ADMIN_ENABLED=${private_admin}|" \
         -e "s|^ADMIN_ALLOWED_CIDRS=.*|ADMIN_ALLOWED_CIDRS=${cidrs}|" \
+        -e "s|^HTTP_PORT=.*|HTTP_PORT=${HTTP_PORT}|" \
+        -e "s|^HTTPS_PORT=.*|HTTPS_PORT=${HTTPS_PORT}|" \
         .env.example > "$VERIFY_ENV"
 }
 
@@ -233,23 +242,29 @@ check_routing() {
 
     local code redirect
     # First contact after a deploy: wait for the router to come up.
-    code="$(wait_http "https://grafana.${DOMAIN}/login" "200" 120)"
+    code="$(wait_http "https://grafana.${DOMAIN}:${HTTPS_PORT}/login" "200" 120)"
     assert_eq "Grafana router becomes available" "200" "$code"
 
-    code="$(curl -s -o /dev/null -w '%{http_code}' "http://grafana.${DOMAIN}/" || echo 000)"
-    redirect="$(curl -s -o /dev/null -w '%{redirect_url}' "http://grafana.${DOMAIN}/" || echo '')"
+    code="$(curl -s -o /dev/null -w '%{http_code}' "http://grafana.${DOMAIN}:${HTTP_PORT}/" || echo 000)"
+    redirect="$(curl -s -o /dev/null -w '%{redirect_url}' "http://grafana.${DOMAIN}:${HTTP_PORT}/" || echo '')"
     assert_eq "HTTP is redirected to HTTPS" "301" "$code"
-    assert_eq "  redirect target" "https://grafana.${DOMAIN}/" "$redirect"
+    # Traefik emits scheme+host only; it has no knowledge of the host-side
+    # port mapping, so assert the prefix rather than an exact URL.
+    if [[ "$redirect" == "https://grafana.${DOMAIN}"* ]]; then
+        pass "  redirect target — got '$redirect'"
+    else
+        fail "  redirect target — expected https://grafana.${DOMAIN}..., got '$redirect'"
+    fi
 
-    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://grafana.${DOMAIN}/login" || echo 000)"
+    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://grafana.${DOMAIN}:${HTTPS_PORT}/login" || echo 000)"
     assert_eq "HTTPS reaches Grafana" "200" "$code"
 
     # Proves routing is by Host and not a catch-all: an unrouted name must 404.
-    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://nosuchservice.${DOMAIN}/" || echo 000)"
+    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://nosuchservice.${DOMAIN}:${HTTPS_PORT}/" || echo 000)"
     assert_eq "unrouted hostname is refused" "404" "$code"
 
     # Portainer proves a second, independently-routed service.
-    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://portainer.${DOMAIN}/" || echo 000)"
+    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://portainer.${DOMAIN}:${HTTPS_PORT}/" || echo 000)"
     if [[ "$code" == "200" || "$code" == "307" ]]; then
         pass "HTTPS reaches Portainer — got '$code'"
     else
@@ -271,11 +286,11 @@ check_allowlist() {
     compose_env bash scripts/deploy.sh observability --no-backup >/dev/null 2>&1
 
     local code
-    code="$(wait_http "https://grafana.${DOMAIN}/login" "403" 120)"
+    code="$(wait_http "https://grafana.${DOMAIN}:${HTTPS_PORT}/login" "403" 120)"
     assert_eq "Grafana from OUTSIDE the allowlist is denied" "403" "$code"
-    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://portainer.${DOMAIN}/" || echo 000)"
+    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://portainer.${DOMAIN}:${HTTPS_PORT}/" || echo 000)"
     assert_eq "Portainer from OUTSIDE the allowlist is denied" "403" "$code"
-    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://traefik.${DOMAIN}/" || echo 000)"
+    code="$(curl -sk -o /dev/null -w '%{http_code}' "https://traefik.${DOMAIN}:${HTTPS_PORT}/" || echo 000)"
     assert_eq "Traefik dashboard from OUTSIDE the allowlist is denied" "403" "$code"
 
     # Inside: discover the source address Traefik actually sees, allow it, and
@@ -294,14 +309,14 @@ check_allowlist() {
     compose_env bash scripts/deploy.sh edge --no-backup >/dev/null 2>&1
     compose_env bash scripts/deploy.sh observability --no-backup >/dev/null 2>&1
 
-    code="$(wait_http "https://grafana.${DOMAIN}/login" "200" 120)"
+    code="$(wait_http "https://grafana.${DOMAIN}:${HTTPS_PORT}/login" "200" 120)"
     assert_eq "Grafana from INSIDE the allowlist is permitted" "200" "$code"
 
     # Restore the non-allowlisted config for the remaining checks.
     write_env "$VERIFY_PROJECT" false 100.64.0.0/10
     compose_env bash scripts/deploy.sh edge --no-backup >/dev/null 2>&1
     compose_env bash scripts/deploy.sh observability --no-backup >/dev/null 2>&1
-    wait_http "https://grafana.${DOMAIN}/login" "200" 120 >/dev/null
+    wait_http "https://grafana.${DOMAIN}:${HTTPS_PORT}/login" "200" 120 >/dev/null
 }
 
 # ---------------------------------------------------------------------------
@@ -411,7 +426,7 @@ check_grafana() {
 
     local auth="admin:${GRAFANA_PASS}"
     local ds
-    ds="$(curl -sk -u "$auth" "https://grafana.${DOMAIN}/api/datasources" 2>/dev/null)"
+    ds="$(curl -sk -u "$auth" "https://grafana.${DOMAIN}:${HTTPS_PORT}/api/datasources" 2>/dev/null)"
     local ds_names
     ds_names="$(python3 -c "
 import json,sys
@@ -425,7 +440,7 @@ except Exception: print('')
     while IFS=$'\t' read -r uid name; do
         [[ -n "$uid" ]] || continue
         status="$(curl -sk -u "$auth" -o /dev/null -w '%{http_code}' \
-            "https://grafana.${DOMAIN}/api/datasources/uid/${uid}/health" 2>/dev/null)"
+            "https://grafana.${DOMAIN}:${HTTPS_PORT}/api/datasources/uid/${uid}/health" 2>/dev/null)"
         if [[ "$status" == "200" ]]; then
             pass "datasource '$name' health check passes"
         elif [[ "$status" == "404" ]]; then
@@ -455,7 +470,7 @@ except Exception: pass
 " "$ds")
 
     local search expected="cAdvisor,Loki Logs,Node Exporter,Traefik"
-    search="$(curl -sk -u "$auth" "https://grafana.${DOMAIN}/api/search?type=dash-db" 2>/dev/null)"
+    search="$(curl -sk -u "$auth" "https://grafana.${DOMAIN}:${HTTPS_PORT}/api/search?type=dash-db" 2>/dev/null)"
     local found
     found="$(python3 -c "
 import json,sys
@@ -482,7 +497,7 @@ for d in sorted(json.loads(sys.argv[1]), key=lambda x: x['title']):
     while IFS=$'\t' read -r duid dtitle; do
         [[ -n "$duid" ]] || continue
 
-        metrics="$(curl -sk -u "$auth" "https://grafana.${DOMAIN}/api/dashboards/uid/${duid}" 2>/dev/null | python3 -c "
+        metrics="$(curl -sk -u "$auth" "https://grafana.${DOMAIN}:${HTTPS_PORT}/api/dashboards/uid/${duid}" 2>/dev/null | python3 -c "
 import json, re, sys
 try:
     dash = json.load(sys.stdin)['dashboard']
@@ -609,7 +624,7 @@ check_backup() {
     # And the restored volume must still work, not merely contain bytes.
     compose_env bash scripts/deploy.sh observability --no-backup >/dev/null 2>&1
     local code
-    code="$(wait_http "https://grafana.${DOMAIN}/login" "200" 120)"
+    code="$(wait_http "https://grafana.${DOMAIN}:${HTTPS_PORT}/login" "200" 120)"
     assert_eq "Grafana serves from the restored volume" "200" "$code"
 }
 
@@ -627,7 +642,7 @@ check_rename() {
     write_env "$RENAMED_PROJECT" false 100.64.0.0/10
     compose_env bash scripts/deploy.sh edge --no-backup >/dev/null 2>&1
     compose_env bash scripts/deploy.sh observability --no-backup >/dev/null 2>&1
-    wait_http "https://grafana.${DOMAIN}/login" "200" 150 >/dev/null
+    wait_http "https://grafana.${DOMAIN}:${HTTPS_PORT}/login" "200" 150 >/dev/null
 
     local containers nets vols
     containers="$(docker ps -q --filter "name=^${RENAMED_PROJECT}-" | wc -l | tr -d ' ')"
@@ -665,7 +680,7 @@ check_rename() {
 
     # The renamed deployment must actually work, not just exist.
     local code
-    code="$(wait_http "https://grafana.${DOMAIN}/login" "200" 120)"
+    code="$(wait_http "https://grafana.${DOMAIN}:${HTTPS_PORT}/login" "200" 120)"
     assert_eq "renamed deployment serves traffic" "200" "$code"
 
     local up

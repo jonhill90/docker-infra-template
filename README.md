@@ -141,6 +141,8 @@ wrappers for local use.
 | Deploy a stack | `bash scripts/deploy.sh <stack>` |
 | Deploy everything | `bash scripts/deploy.sh all` |
 | Check health | `bash scripts/ops.sh health` |
+| Stop a stack (keeps data) | `bash scripts/ops.sh down` |
+| Delete this project's volumes | `bash scripts/ops.sh reset` |
 | Tail logs | `bash scripts/ops.sh logs <container>` |
 | Back up volumes | `bash scripts/backup.sh backup all` |
 | Restore a volume | `bash scripts/backup.sh restore <volume> <archive>` |

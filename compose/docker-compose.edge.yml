@@ -31,8 +31,13 @@ services:
     networks:
       - edge
     ports:
-      - "80:80"
-      - "443:443"
+      # Parameterized so a second stack can run on the same host. Traefik binds
+      # these on the host, so two deployments with the defaults collide and the
+      # second one simply fails to start — which is exactly what happens during
+      # a PROJECT_NAME rename, since renaming produces a parallel set rather
+      # than moving anything.
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
     volumes:
       # Read-only: Traefik needs to watch container labels, nothing more.
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -56,6 +61,25 @@ services:
       # Nothing is routed unless it opts in with traefik.enable=true.
       TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT: "false"
       TRAEFIK_PROVIDERS_DOCKER_NETWORK: ${PROJECT_NAME}_edge
+      # Only consider containers labelled as ours.
+      #
+      # Traefik reads the whole Docker socket, not just this project — so a
+      # second deployment on the same host is visible to it. Two containers
+      # claiming the same router name make Traefik discard BOTH routers with
+      # "Router defined multiple times with different configurations", and
+      # every affected hostname then returns 404 with nothing in the response
+      # to say why. Observed against another stack on the same machine.
+      #
+      # `network` above only scopes which network is used to REACH a container;
+      # it does not stop Traefik reading that container's labels.
+      #
+      # The constraint is the whole fix. Namespacing the router names instead —
+      # traefik.http.routers.${PROJECT_NAME}-grafana.rule — cannot work:
+      # Compose substitutes variables in label VALUES but not in label KEYS, so
+      # the router name stays the literal string "${PROJECT_NAME}-grafana"
+      # while the router's `service` value substitutes normally. The reference
+      # then points at a service that does not exist, and the route 404s.
+      TRAEFIK_PROVIDERS_DOCKER_CONSTRAINTS: Label(`infra-template.project`,`${PROJECT_NAME}`)
       TRAEFIK_PROVIDERS_FILE_DIRECTORY: "/etc/traefik/dynamic"
       TRAEFIK_PROVIDERS_FILE_WATCH: "true"
 
@@ -105,6 +129,7 @@ services:
       start_period: 10s
 
     labels:
+      infra-template.project: ${PROJECT_NAME}
       traefik.enable: "true"
       traefik.http.routers.traefik.rule: Host(`${TRAEFIK_HOST}.${BASE_DOMAIN}`)
       traefik.http.routers.traefik.entrypoints: "websecure"
@@ -128,6 +153,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - portainer-data:/data
     labels:
+      infra-template.project: ${PROJECT_NAME}
       traefik.enable: "true"
       traefik.http.routers.portainer.rule: Host(`${PORTAINER_HOST}.${BASE_DOMAIN}`)
       traefik.http.routers.portainer.entrypoints: "websecure"
