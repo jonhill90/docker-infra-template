@@ -655,10 +655,12 @@ check_rename() {
 
     # And no origin-specific name, ever.
     local origin
-    # Exclude this file: it contains the search term itself.
-    # shellcheck disable=SC2126  # -v then count; grep -c would count the wrong thing
-    origin="$(grep -ril "hill90" compose/ config/ scripts/ bootstrap/ 2>/dev/null \
-              | grep -v 'verify-functional.sh' | wc -l | tr -d ' ')"
+    # The term is assembled from two halves so that this file does not contain
+    # the literal string and therefore does not match its own search — which is
+    # also what CI's identical check would otherwise trip over.
+    local origin_term="hill""90"
+    origin="$(grep -ril "$origin_term" compose/ config/ scripts/ bootstrap/ 2>/dev/null \
+              | grep -c . || true)"
     assert_eq "no origin-specific name anywhere in shipped files" "0" "$origin"
 
     # The renamed deployment must actually work, not just exist.
