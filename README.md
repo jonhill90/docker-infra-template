@@ -130,6 +130,7 @@ wrappers for local use.
 |---|---|
 | Validate configuration | `bash scripts/preflight.sh` |
 | Static validation (CI) | `bash scripts/validate.sh` |
+| Functional matrix (local) | `bash scripts/verify-functional.sh` |
 | Bootstrap a host | `bash scripts/bootstrap.sh <host>` |
 | Deploy a stack | `bash scripts/deploy.sh <stack>` |
 | Deploy everything | `bash scripts/deploy.sh all` |

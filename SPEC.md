@@ -466,9 +466,28 @@ committed and both document every key.
 
 ### Local — Docker Desktop
 
-Covers the compose stacks, Traefik routing, and observability. No real
-certificates: `ACME_CA_SERVER` points at staging, or TLS is bypassed with a
-local hostname in `/etc/hosts`.
+Covers the compose stacks, Traefik routing, and observability.
+
+**Implemented as `scripts/verify-functional.sh`** — one command, ~6 minutes,
+deploys a disposable stack, asserts, and tears itself down. Run it for anything
+touching compose, routing, secrets or the config surface.
+
+Two implementation notes that matter for anyone extending it:
+
+- Hostnames use **`localtest.me`**, a public zone where every name resolves to
+  `127.0.0.1`. That gives genuine `Host`-header routing with no `/etc/hosts`
+  edit and no root.
+- Assertions **poll rather than sleep**. Traefik does not serve a router until
+  its ACME attempt for that hostname resolves, so a freshly deployed hostname
+  returns 404 for a while before it starts working. Fixed sleeps produced
+  failures that looked like routing bugs and were not.
+
+Certificates are never real here: nothing can validate `127.0.0.1`, so Traefik
+serves its default self-signed certificate and `curl -k` is used throughout.
+`ACME_EMAIL` must still use a domain Let's Encrypt accepts — it rejects
+`example.com` outright, and a rejected registration takes down every router that
+references a resolver, which presents as a blanket 404 rather than anything
+mentioning certificates.
 
 | Test | Method | Passes when |
 |---|---|---|
@@ -479,14 +498,43 @@ local hostname in `/etc/hosts`.
 | Admin allowlist | Same request from outside `ADMIN_ALLOWED_CIDRS` | 403 |
 | Scraping | Prometheus `/api/v1/targets` | every target `up` |
 | Logs | Loki query by container label | entries present |
-| Dashboards | Load the four provisioned dashboards | render with data |
-| Backup | `backup.sh backup`, destroy volume, `backup.sh restore` | contents match |
+| Dashboards | All four registered; sample each one's metric names against its own backend | live series exist for the panels to draw |
+| Backup | `backup.sh backup`, destroy the whole volume, `backup.sh restore` | sentinel recovered and the stack serves from the restored volume |
 | Shell lint | `shellcheck --severity=error scripts/*.sh` | clean |
+
+Two of these are weaker than they look, and the script says so rather than
+overstating:
+
+- **Dashboards.** "Renders with data" is asserted as *all four dashboards are
+  registered, and the metrics their panels query have live series in the
+  backend those panels use*. Pixel-level rendering is not checked; that needs a
+  browser. Most real dashboards template their queries (`$job`, `$instance`),
+  so sampling literal expressions only ever covered one of the four — metric
+  names are extracted instead. The Loki dashboard is checked against Loki, not
+  Prometheus.
+- **Admin allowlist.** Verified in both directions. Denial alone would also
+  pass if the middleware rejected everything unconditionally, so the script
+  reads the client address Traefik actually observed, allows that `/32`,
+  redeploys, and confirms the same request now succeeds.
 
 ### VPS — required for what local cannot cover
 
 Real DNS, real Let's Encrypt, the provisioning path, and private-network
-reachability.
+reachability. **None of the following can be established on Docker Desktop**,
+and `verify-functional.sh` does not claim them:
+
+- **Certificate issuance.** Local runs get Traefik's self-signed certificate.
+  Nothing can answer an HTTP-01 challenge for `127.0.0.1`, and DNS-01 needs a
+  real zone and provider credentials. That the ACME *configuration* is accepted
+  is observable locally; that a certificate is *issued* is not.
+- **The Ansible bootstrap.** It targets RHEL-family hosts and mutates system
+  state — packages, firewalld, sshd, users. Only its syntax is checked locally.
+- **SSH lockdown and private-network isolation.** Both are firewalld and
+  routing behaviour on a real host. The allowlist test proves the Traefik
+  middleware denies and permits correctly; it does not prove the host is
+  unreachable from the public internet.
+- **Cron-driven backups.** The backup and restore *logic* is exercised locally;
+  the installed crontab firing on schedule is not.
 
 | Test | Passes when |
 |---|---|
