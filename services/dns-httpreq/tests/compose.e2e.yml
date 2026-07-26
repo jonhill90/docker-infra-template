@@ -1,0 +1,78 @@
+# End-to-end DNS-01 issuance, entirely offline.
+#
+# This is the test that actually matters. Everything else proves the sidecar
+# handles the protocol correctly in isolation; this proves a real ACME server
+# will issue a real certificate through it.
+#
+#   Traefik --(httpreq /present)--> dns-httpreq --> challtestsrv (DNS server)
+#                                                        ^
+#   Traefik --(ACME order)--------> Pebble ----(DNS query)┘
+#
+# Pebble is Let's Encrypt's test ACME server; pebble-challtestsrv is its
+# companion DNS server with an HTTP management API. No domain, no credentials,
+# no external network, and a genuine certificate at the end.
+#
+# Driven by scripts/verify-dns-httpreq.sh.
+
+networks:
+  acmetest:
+    name: dnshttpreq-e2e
+
+services:
+  # --- Test ACME server ---------------------------------------------------
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:latest
+    container_name: e2e-pebble
+    command:
+      - -config
+      - /test/config/pebble-config.json
+      - -dnsserver
+      - challtestsrv:8053
+    environment:
+      # Answer every validation on the first try; we are testing our sidecar,
+      # not Pebble's retry behaviour.
+      PEBBLE_VA_NOSLEEP: "1"
+      PEBBLE_WFE_NONCEREJECT: "0"
+    # Published so the driver script can poll readiness from the host: these
+    # images carry no shell, so an in-container healthcheck cannot work.
+    ports:
+      - "14000:14000"
+    networks:
+      acmetest:
+        aliases: [pebble]
+
+  # --- DNS server the sidecar writes into and Pebble reads from -----------
+  challtestsrv:
+    image: ghcr.io/letsencrypt/pebble-challtestsrv:latest
+    container_name: e2e-challtestsrv
+    # -defaultIPv4 keeps A lookups answerable; only TXT matters here.
+    command: ["-defaultIPv4", "10.30.50.99"]
+    ports:
+      - "8055:8055"
+    networks:
+      acmetest:
+        aliases: [challtestsrv]
+
+  # --- The component under test -------------------------------------------
+  dns-httpreq:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: dns-httpreq:e2e
+    container_name: e2e-dns-httpreq
+    environment:
+      BASE_DOMAIN: e2e.test
+      DNS_PROVIDER: challtestsrv
+      ALLOW_TEST_DRIVER: "true"
+      CHALLTESTSRV_URL: http://challtestsrv:8055
+      DNS_TTL: "5"
+      LOG_LEVEL: DEBUG
+    networks:
+      acmetest:
+        aliases: [dns-httpreq]
+    depends_on:
+      - challtestsrv
+
+  # The ACME client (lego, the same library Traefik embeds) is run ad hoc by
+  # scripts/verify-dns-httpreq.sh rather than declared here, because it needs
+  # Pebble's CA certificate copied out of the running Pebble container first.

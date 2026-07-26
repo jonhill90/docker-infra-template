@@ -82,16 +82,76 @@ infrastructure's secret store is a much larger blast radius than the job needs.
 
 ---
 
-## If your provider is not supported
+## If your provider is not one of lego's
 
-lego covers about a hundred providers. If yours is not among them, the intended
-path is a small `httpreq` sidecar: lego's `httpreq` provider POSTs challenge
-records to an arbitrary HTTP endpoint you implement against your provider's API.
-This is deferred — see [SPEC.md](../../SPEC.md) §3. In the meantime, either
-delegate a subdomain to a supported provider, or keep every hostname public and
-use HTTP-01.
+lego covers about a hundred providers. If yours is not among them — Hostinger,
+for instance — use the **tier-2 sidecar**: a small service that speaks lego's
+`httpreq` protocol and talks to your provider's API.
 
----
+```bash
+# .env
+ACME_DNS_PROVIDER=httpreq          # lego's generic HTTP provider
+DNS_HTTPREQ_DRIVER=hostinger       # which provider the sidecar talks to
+```
+
+```bash
+bash scripts/secrets.sh update HOSTINGER_API_KEY 'your-token'
+bash scripts/deploy.sh edge
+```
+
+`scripts/deploy.sh` layers in `compose/overlays/dns-httpreq.edge.yml`
+automatically. The sidecar joins the edge network, publishes no ports, and is
+reachable only from Traefik.
+
+### How it works
+
+```
+Traefik ──POST /present {fqdn,value}──▶ dns-httpreq ──▶ your DNS provider's API
+        ──POST /cleanup ─────────────▶
+```
+
+Traefik hands over the challenge; the sidecar turns the FQDN into a
+zone-relative record name and asks the driver to publish it.
+
+### What it will refuse to do
+
+The sidecar holds a credential that can usually edit **every** domain on your
+account, so it constrains itself: a challenge for a name outside `BASE_DOMAIN`
+is rejected with a 400 and no provider call is made. Widening that blast radius
+requires changing `BASE_DOMAIN`, not crafting a request.
+
+Optionally require basic auth between Traefik and the sidecar by setting
+`HTTPREQ_USERNAME` and `HTTPREQ_PASSWORD` in the encrypted secrets. Both or
+neither — the service refuses to start with only one, since that would leave
+the endpoint open while looking configured.
+
+### Available drivers
+
+| `DNS_HTTPREQ_DRIVER` | Provider | Credentials |
+|---|---|---|
+| `hostinger` | Hostinger | `HOSTINGER_API_KEY` |
+| `challtestsrv` | Pebble's test DNS server — **testing only** | none; refuses to run unless `ALLOW_TEST_DRIVER=true` |
+
+### Adding a driver
+
+Create `services/dns-httpreq/drivers/<name>.py` subclassing `Driver`, implement
+`set_txt` and `delete_txt`, and register it in `drivers/__init__.py`. Roughly
+forty lines — everything else (the wire protocol, zone arithmetic, tracking
+which challenges are outstanding) is already handled.
+
+`set_txt` receives the **complete** desired set of values for a name, not one
+value, because a certificate covering both `example.com` and `*.example.com`
+puts two challenges at the same record. Replace rather than append.
+
+### Verifying it
+
+```bash
+bash scripts/verify-dns-httpreq.sh
+```
+
+Runs the unit tests, then issues a real certificate over DNS-01 through the
+sidecar using Pebble (Let's Encrypt's test ACME server) — offline, with no
+domain and no credentials.
 
 ## Verifying
 

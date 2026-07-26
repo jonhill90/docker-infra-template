@@ -38,6 +38,7 @@ including macOS Docker Desktop for local testing.
 | **Tempo** | Trace storage, OTLP on 4317/4318 |
 | **Grafana** | Dashboards, provisioned from disk |
 | **node-exporter, cAdvisor** | Host and per-container metrics |
+| **DNS-01 sidecar** | DNS-01 for providers lego does not support (optional) |
 | **SOPS + age** | Encrypted secrets, committed safely to git |
 | **Ansible bootstrap** | Bare host → hardened Docker host |
 | **backup.sh** | Volume backup, restore and prune |
@@ -98,6 +99,10 @@ Two paths, because one is not enough:
   there. Set `ACME_DNS_PROVIDER` to a
   [lego provider](https://go-acme.github.io/lego/dns/) and put its credentials
   in the encrypted secrets file.
+- **If your DNS host is not one of lego's providers** (Hostinger, for example),
+  set `ACME_DNS_PROVIDER=httpreq` and `DNS_HTTPREQ_DRIVER=<driver>`. That starts
+  a small sidecar that speaks lego's `httpreq` protocol and drives your
+  provider's API. Adding a provider is one ~40-line module.
 
 `ACME_CA_SERVER` **defaults to Let's Encrypt staging** so a misconfigured first
 run cannot burn the production rate limit. Switch it once you have verified
@@ -131,6 +136,7 @@ wrappers for local use.
 | Validate configuration | `bash scripts/preflight.sh` |
 | Static validation (CI) | `bash scripts/validate.sh` |
 | Functional matrix (local) | `bash scripts/verify-functional.sh` |
+| Verify the DNS-01 sidecar | `bash scripts/verify-dns-httpreq.sh` |
 | Bootstrap a host | `bash scripts/bootstrap.sh <host>` |
 | Deploy a stack | `bash scripts/deploy.sh <stack>` |
 | Deploy everything | `bash scripts/deploy.sh all` |
