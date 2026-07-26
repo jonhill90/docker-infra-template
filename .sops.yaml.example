@@ -1,0 +1,14 @@
+# SOPS configuration.
+#
+# `scripts/secrets.sh init` generates this file from your age keypair — you
+# should not normally write it by hand. It is committed to git in your own
+# repository (it contains only the PUBLIC key); the matching private key in
+# secrets/keys/ is gitignored and must never be committed.
+#
+# The example below shows the shape. Replace the age recipient with your own
+# public key, printed by `age-keygen -y secrets/keys/age.key`.
+
+creation_rules:
+  - path_regex: secrets/.*\.env$
+    age: >-
+      age1exampleexampleexampleexampleexampleexampleexampleexamplexxxxxxx

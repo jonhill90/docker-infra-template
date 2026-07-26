@@ -1,0 +1,136 @@
+# Edge stack — Traefik and Portainer.
+#
+# Traefik's static configuration lives here as TRAEFIK_* environment variables
+# rather than in a mounted traefik.yml. That is deliberate: a static config file
+# does not support variable substitution, so shipping one would force every user
+# to hand-edit it to change their domain or network name. Environment variables
+# substitute natively and merge cleanly across overlays.
+#
+# Only the DYNAMIC configuration (middlewares) is a file, because it is watched
+# and reloaded at runtime. It is rendered from a template by scripts/render.sh.
+#
+# Networks are declared external; scripts/deploy.sh creates them before any
+# stack, so no stack owns a network another stack imports.
+
+networks:
+  edge:
+    external: true
+    name: ${PROJECT_NAME}_edge
+
+volumes:
+  traefik-certs:
+    name: ${PROJECT_NAME}_traefik-certs
+  portainer-data:
+    name: ${PROJECT_NAME}_portainer-data
+
+services:
+  traefik:
+    image: traefik:${TRAEFIK_VERSION:-v2.11}
+    container_name: ${PROJECT_NAME}-traefik
+    restart: unless-stopped
+    networks:
+      - edge
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # Read-only: Traefik needs to watch container labels, nothing more.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ../config/edge/dynamic/rendered:/etc/traefik/dynamic:ro
+      - traefik-certs:/letsencrypt
+    environment:
+      # --- Entry points --------------------------------------------------
+      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: ":80"
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_TO: "websecure"
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_SCHEME: "https"
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_PERMANENT: "true"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS: ":443"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_TLS_CERTRESOLVER: "letsencrypt"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_MIDDLEWARES: "security-headers@file"
+      # Metrics endpoint, scraped by Prometheus. Not published to the host.
+      TRAEFIK_ENTRYPOINTS_METRICS_ADDRESS: ":8082"
+
+      # --- Providers -----------------------------------------------------
+      TRAEFIK_PROVIDERS_DOCKER: "true"
+      TRAEFIK_PROVIDERS_DOCKER_ENDPOINT: "unix:///var/run/docker.sock"
+      # Nothing is routed unless it opts in with traefik.enable=true.
+      TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT: "false"
+      TRAEFIK_PROVIDERS_DOCKER_NETWORK: ${PROJECT_NAME}_edge
+      TRAEFIK_PROVIDERS_FILE_DIRECTORY: "/etc/traefik/dynamic"
+      TRAEFIK_PROVIDERS_FILE_WATCH: "true"
+
+      # --- ACME: HTTP-01, the default path -------------------------------
+      # Works with no DNS credentials. Only valid for hostnames the ACME
+      # server can actually reach. The DNS-01 resolver is added by
+      # overlays/dns-01.edge.yml when ACME_DNS_PROVIDER is set.
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL: ${ACME_EMAIL}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_STORAGE: "/letsencrypt/acme.json"
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_CASERVER: ${ACME_CA_SERVER}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_HTTPCHALLENGE: "true"
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_HTTPCHALLENGE_ENTRYPOINT: "web"
+
+      # --- Health ----------------------------------------------------------
+      # Required by the healthcheck below: `traefik healthcheck --ping` calls
+      # this endpoint, and without it enabled the container reports unhealthy.
+      TRAEFIK_PING: "true"
+
+      # --- API and dashboard ---------------------------------------------
+      TRAEFIK_API_DASHBOARD: "true"
+      # Never expose the dashboard without auth; it is routed below behind
+      # basic auth, and behind the admin allowlist when that is enabled.
+      TRAEFIK_API_INSECURE: "false"
+
+      # --- Observability --------------------------------------------------
+      TRAEFIK_METRICS_PROMETHEUS: "true"
+      TRAEFIK_METRICS_PROMETHEUS_ENTRYPOINT: "metrics"
+      TRAEFIK_METRICS_PROMETHEUS_ADDENTRYPOINTSLABELS: "true"
+      TRAEFIK_METRICS_PROMETHEUS_ADDSERVICESLABELS: "true"
+      TRAEFIK_METRICS_PROMETHEUS_ADDROUTERSLABELS: "true"
+
+      TRAEFIK_LOG_LEVEL: "INFO"
+      TRAEFIK_LOG_FORMAT: "json"
+      TRAEFIK_ACCESSLOG_FORMAT: "json"
+      TRAEFIK_ACCESSLOG_BUFFERINGSIZE: "100"
+      # Only log the requests worth reading.
+      TRAEFIK_ACCESSLOG_FILTERS_STATUSCODES: "400-599"
+
+      TRAEFIK_GLOBAL_CHECKNEWVERSION: "true"
+      TRAEFIK_GLOBAL_SENDANONYMOUSUSAGE: "false"
+
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.traefik.rule: Host(`${TRAEFIK_HOST}.${BASE_DOMAIN}`)
+      traefik.http.routers.traefik.entrypoints: "websecure"
+      traefik.http.routers.traefik.tls.certresolver: ${ADMIN_CERT_RESOLVER}
+      traefik.http.routers.traefik.service: "api@internal"
+      traefik.http.routers.traefik.middlewares: "dashboard-auth@file"
+
+  portainer:
+    image: portainer/portainer-ce:${PORTAINER_VERSION:-latest}
+    container_name: ${PROJECT_NAME}-portainer
+    restart: unless-stopped
+    # Compose has no conditional services, so Portainer sits in a profile.
+    # scripts/deploy.sh passes --profile portainer when PORTAINER_ENABLED=true;
+    # otherwise the service is never created. It is a second consumer of the
+    # Docker socket, which is the reason it is opt-out at all.
+    profiles:
+      - portainer
+    networks:
+      - edge
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - portainer-data:/data
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.portainer.rule: Host(`${PORTAINER_HOST}.${BASE_DOMAIN}`)
+      traefik.http.routers.portainer.entrypoints: "websecure"
+      traefik.http.routers.portainer.tls.certresolver: ${ADMIN_CERT_RESOLVER}
+      traefik.http.routers.portainer.service: "portainer"
+      traefik.http.services.portainer.loadbalancer.server.port: "9000"

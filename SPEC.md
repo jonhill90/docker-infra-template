@@ -84,7 +84,6 @@ between declared secrets and actual `${VAR}` references in compose files.
 ├── SPEC.md
 │
 ├── compose/
-│   ├── networks.yml                       # sole owner of the shared networks
 │   ├── docker-compose.edge.yml            # Traefik + Portainer
 │   ├── docker-compose.observability.yml   # Prometheus, Loki, Tempo, Grafana, collectors
 │   └── overlays/
@@ -148,7 +147,6 @@ between declared secrets and actual `${VAR}` references in compose files.
 
 | This repository | Derived from |
 |---|---|
-| `compose/networks.yml` | new; replaces the imperative `docker network create` calls at `Hill90/scripts/deploy.sh:196-205` |
 | `compose/docker-compose.edge.yml` | `Hill90/deploy/compose/prod/docker-compose.infra.yml` |
 | `compose/docker-compose.observability.yml` | `Hill90/deploy/compose/prod/docker-compose.observability.yml` |
 | `compose/overlays/private-admin.yml` | new; extracted from the `tailscale-only@file` labels scattered through Hill90's compose files |
@@ -410,7 +408,7 @@ with root SSH access, and DNS A records pointing at it.
    removed.
 
    Two structural changes from Hill90, both from §11.3. First, `deploy.sh`
-   applies `compose/networks.yml` before any stack; every stack declares those
+   creates the shared networks before any stack; every stack declares those
    networks `external`, so stacks can be brought up, taken down, or omitted in
    any order. Second, the valid stack list is derived by globbing
    `compose/docker-compose.*.yml` rather than enumerated in a `case` arm, so
@@ -650,8 +648,7 @@ imperatively `docker network create` the internal networks after the edge deploy
 because no stack owns them cleanly.
 
 **Correction:** networks are created once, by `scripts/deploy.sh` before any
-stack comes up (or by a dedicated `compose/networks.yml` applied first), and
-**every** stack declares them `external`. No stack owns another stack's
+stack comes up, and **every** stack declares them `external`. No stack owns another stack's
 prerequisite. This makes stack order and stack removal independent.
 
 **b. Stack lists must be derived, not hardcoded.** They flag hardcoded service

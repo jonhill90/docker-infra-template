@@ -1,0 +1,97 @@
+name: CI
+
+# Validation only. There is deliberately no deploy workflow: a deploy job needs
+# six configured repository secrets and would fail on every fork by default.
+# The pattern is documented in docs/runbooks/deployment.md instead.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+
+      # Runs against .env.example, which must always be a working config.
+      - name: Validate compose, config surface and rendering
+        run: bash scripts/validate.sh
+
+      - name: Shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck -x --severity=error scripts/*.sh
+
+      - name: Preflight fails on incomplete configuration
+        run: |
+          # The example ships placeholder values, so preflight must reject it.
+          # A pass here would mean the validation is not actually checking.
+          cp .env.example .env
+          if bash scripts/preflight.sh --skip-secrets; then
+            echo "::error::preflight accepted the unmodified .env.example"
+            exit 1
+          fi
+          echo "preflight correctly rejected placeholder configuration"
+          rm .env
+
+      - name: Ansible syntax check
+        run: |
+          pip install --quiet ansible-core
+          ansible-galaxy collection install -r bootstrap/ansible/requirements.yml
+          cd bootstrap/ansible
+          ansible-playbook -i inventory/hosts.yml playbooks/bootstrap.yml --syntax-check
+
+      - name: YAML parses
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys, yaml
+          bad = []
+          for p in list(pathlib.Path(".").rglob("*.yml")) + list(pathlib.Path(".").rglob("*.yaml")):
+              if any(part in {".git", "rendered", "node_modules"} for part in p.parts):
+                  continue
+              try:
+                  yaml.safe_load(p.read_text())
+              except Exception as e:
+                  bad.append(f"{p}: {e}")
+          if bad:
+              print("\n".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print("all YAML parses")
+          PY
+
+      - name: No origin-specific names leaked
+        run: |
+          # This template was extracted from a deployment called Hill90. Any
+          # surviving reference outside a provenance note is a bug.
+          if grep -rin "hill90" --include="*.yml" --include="*.yaml" \
+               --include="*.sh" --include="*.tmpl" --include="*.env*" \
+               compose/ config/ scripts/ bootstrap/ 2>/dev/null; then
+            echo "::error::origin-specific name found in shipped files"
+            exit 1
+          fi
+          echo "no origin-specific names in shipped files"
+
+      - name: No secrets committed
+        run: |
+          # The encrypted file is fine; a private key or plaintext .env is not.
+          if git ls-files | grep -E '(^|/)(\.env|secrets/keys/.*\.key|.*\.dec\.env)$'; then
+            echo "::error::a secret or private key is tracked in git"
+            exit 1
+          fi
+          echo "no secrets tracked"

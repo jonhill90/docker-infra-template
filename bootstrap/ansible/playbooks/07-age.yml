@@ -1,0 +1,38 @@
+---
+# age, the encryption backend SOPS uses here.
+
+- name: Check whether age is installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/age
+  register: age_binary
+
+- name: Download the age archive
+  ansible.builtin.get_url:
+    url: "https://github.com/FiloSottile/age/releases/download/v{{ age_version }}/age-v{{ age_version }}-linux-amd64.tar.gz"
+    dest: /tmp/age.tar.gz
+    mode: '0644'
+  when: not age_binary.stat.exists
+
+- name: Extract age
+  ansible.builtin.unarchive:
+    src: /tmp/age.tar.gz
+    dest: /tmp
+    remote_src: true
+  when: not age_binary.stat.exists
+
+- name: Install the age binaries
+  ansible.builtin.copy:
+    src: "/tmp/age/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [age, age-keygen]
+  when: not age_binary.stat.exists
+
+- name: Clean up
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: [/tmp/age.tar.gz, /tmp/age]

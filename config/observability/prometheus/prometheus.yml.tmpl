@@ -1,0 +1,47 @@
+# Prometheus configuration — TEMPLATE.
+#
+# Rendered by scripts/render.sh into rendered/prometheus.yml, which is what the
+# container mounts. Do not edit the rendered copy; it is overwritten and
+# gitignored. Variables use ${VAR} and are substituted from .env.
+#
+# Container names are prefixed with PROJECT_NAME, so the scrape targets have to
+# be templated rather than hardcoded.
+#
+# To scrape your own services, add them under `scrape_configs` here — they must
+# share a network with Prometheus (the `internal` network, or `edge`).
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: traefik
+    static_configs:
+      - targets: ["${PROJECT_NAME}-traefik:8082"]
+
+  - job_name: node-exporter
+    static_configs:
+      - targets: ["${PROJECT_NAME}-node-exporter:9100"]
+
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["${PROJECT_NAME}-cadvisor:8080"]
+
+  - job_name: grafana
+    static_configs:
+      - targets: ["${PROJECT_NAME}-grafana:3000"]
+
+  - job_name: loki
+    static_configs:
+      - targets: ["${PROJECT_NAME}-loki:3100"]
+
+  - job_name: tempo
+    static_configs:
+      - targets: ["${PROJECT_NAME}-tempo:3200"]

@@ -1,0 +1,31 @@
+---
+# firewalld with only the public ports open.
+#
+# SSH stays open here; playbook 04 restricts it, but only once a private
+# network is confirmed up.
+
+- name: Install firewalld
+  ansible.builtin.dnf:
+    name: firewalld
+    state: present
+
+- name: Enable and start firewalld
+  ansible.builtin.systemd:
+    name: firewalld
+    enabled: true
+    state: started
+
+- name: Open the public ports
+  ansible.posix.firewalld:
+    port: "{{ item | trim }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ public_allowed_ports }}"
+
+- name: Allow SSH
+  ansible.posix.firewalld:
+    service: ssh
+    permanent: true
+    immediate: true
+    state: enabled
