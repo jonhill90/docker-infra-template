@@ -1,0 +1,7 @@
+---
+# Install with:  ansible-galaxy collection install -r requirements.yml
+#
+# ansible.posix provides the firewalld module used by playbooks 02 and 04.
+collections:
+  - name: ansible.posix
+    version: ">=1.5.4"

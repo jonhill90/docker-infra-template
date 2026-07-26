@@ -1,0 +1,87 @@
+---
+# Harden SSH, and restrict it to the admin network when one exists.
+#
+# THE LOCKOUT GUARD: restricting SSH to admin_allowed_cidrs while you are
+# connected over the public internet locks you out permanently. So the
+# restriction runs only when a private network is actually up. Hardening
+# (key-only auth, no root login, fail2ban) always runs — it is safe either way.
+
+- name: Harden sshd
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    state: present
+    validate: 'sshd -t -f %s'
+  loop:
+    - { regexp: '^#?PermitRootLogin',    line: 'PermitRootLogin {{ ssh_permit_root_login }}' }
+    - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication {{ ssh_password_authentication }}' }
+    - { regexp: '^#?PubkeyAuthentication',   line: 'PubkeyAuthentication yes' }
+    - { regexp: '^#?MaxAuthTries',           line: 'MaxAuthTries {{ ssh_max_auth_tries }}' }
+    - { regexp: '^#?ClientAliveInterval',    line: 'ClientAliveInterval {{ ssh_client_alive_interval }}' }
+    - { regexp: '^#?ClientAliveCountMax',    line: 'ClientAliveCountMax {{ ssh_client_alive_count_max }}' }
+  notify: restart sshd
+
+- name: Install fail2ban
+  ansible.builtin.dnf:
+    name: fail2ban
+    state: present
+  failed_when: false
+
+- name: Configure fail2ban for sshd
+  ansible.builtin.copy:
+    dest: /etc/fail2ban/jail.local
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [DEFAULT]
+      bantime = 3600
+      findtime = 600
+      maxretry = 3
+
+      [sshd]
+      enabled = true
+      port = ssh
+      logpath = /var/log/secure
+  failed_when: false
+  notify: restart fail2ban
+
+- name: Enable and start fail2ban
+  ansible.builtin.systemd:
+    name: fail2ban
+    enabled: true
+    state: started
+  failed_when: false
+
+# --- SSH network restriction, guarded ---------------------------------------
+
+- name: Decide whether SSH can safely be restricted
+  ansible.builtin.set_fact:
+    can_restrict_ssh: "{{ tailscale_enabled | bool and (private_ipv4 is defined) }}"
+
+- name: Explain why SSH was left open
+  ansible.builtin.debug:
+    msg: >-
+      SSH was NOT restricted to {{ admin_allowed_cidrs | join(', ') }} because no
+      private network is up. Restricting it now would lock you out. Enable
+      TAILSCALE_ENABLED (or bring your own VPN and re-run with the private
+      address reachable), then re-run this playbook.
+  when: not can_restrict_ssh
+
+- name: Allow SSH from the admin network only
+  ansible.posix.firewalld:
+    rich_rule: 'rule family="ipv4" source address="{{ item | trim }}" service name="ssh" accept'
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ admin_allowed_cidrs }}"
+  when: can_restrict_ssh
+
+- name: Remove public SSH access
+  ansible.posix.firewalld:
+    service: ssh
+    permanent: true
+    immediate: true
+    state: disabled
+  when: can_restrict_ssh

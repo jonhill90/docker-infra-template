@@ -1,0 +1,14 @@
+---
+# Point the deploy user's shell at the age key, so scripts/deploy.sh can
+# decrypt secrets without being told where the key is.
+
+- name: Export SOPS_AGE_KEY_FILE in the deploy user's profile
+  ansible.builtin.blockinfile:
+    path: "{{ deploy_home }}/.bashrc"
+    marker: "# {mark} MANAGED BY ANSIBLE — {{ project_name }}"
+    create: true
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: '0644'
+    block: |
+      export SOPS_AGE_KEY_FILE={{ data_root }}/secrets/keys/age.key

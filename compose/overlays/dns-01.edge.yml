@@ -1,0 +1,24 @@
+# DNS-01 certificate resolver.
+#
+# Applied by scripts/deploy.sh only when ACME_DNS_PROVIDER is set, so the base
+# stack needs no DNS credentials at all.
+#
+# DNS-01 is not a preference — it is the only challenge type that works for a
+# hostname resolving to a private address, because the ACME server cannot reach
+# such a host to answer HTTP-01.
+#
+# Provider credentials (CF_DNS_API_TOKEN, AWS_*, DO_AUTH_TOKEN, ...) are read
+# from the encrypted secrets file and injected by `sops exec-env` at deploy
+# time. Their names are lego's, not ours: https://go-acme.github.io/lego/dns/
+
+services:
+  traefik:
+    environment:
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPTDNS_ACME_EMAIL: ${ACME_EMAIL}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPTDNS_ACME_STORAGE: "/letsencrypt/acme-dns.json"
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPTDNS_ACME_CASERVER: ${ACME_CA_SERVER}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPTDNS_ACME_DNSCHALLENGE: "true"
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPTDNS_ACME_DNSCHALLENGE_PROVIDER: ${ACME_DNS_PROVIDER}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPTDNS_ACME_DNSCHALLENGE_RESOLVERS: ${ACME_DNS_RESOLVERS}
+      # Wait before the first propagation check. Raise for slow providers.
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPTDNS_ACME_DNSCHALLENGE_DELAYBEFORECHECK: ${ACME_DNS_DELAY}

@@ -1,0 +1,10 @@
+# Restrict Grafana to the allowlisted CIDRs.
+#
+# Applied when PRIVATE_ADMIN_ENABLED=true. Grafana has its own login, but a
+# dashboard carrying your infrastructure's metrics should not be reachable from
+# the public internet at all.
+
+services:
+  grafana:
+    labels:
+      traefik.http.routers.grafana.middlewares: "admin-allowlist@file"

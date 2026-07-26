@@ -1,0 +1,92 @@
+---
+# Prepare a bare host to run the compose stacks.
+#
+# PLATFORM SUPPORT: RHEL-family only — AlmaLinux 10 and Rocky 10 are what this
+# is tested against. The package and firewall tasks use dnf and firewalld. A
+# Debian path would need apt and ufw equivalents; the tasks are split per
+# concern so that could be added without restructuring, but no such path exists
+# today and an untested one would be worse than an honest limitation.
+#
+# This playbook prepares the HOST and stops. It does not clone a repository or
+# deploy anything — your repository is yours. Place your checkout at
+# {{ app_directory }} and run scripts/deploy.sh from there.
+#
+# Idempotent: a second run should report no changes.
+
+- name: Bootstrap infrastructure host
+  hosts: infra_hosts
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Fail early on an unsupported OS family
+      ansible.builtin.fail:
+        msg: >-
+          This bootstrap supports RHEL-family distributions only (detected
+          '{{ ansible_facts.os_family }}' running
+          {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}).
+          AlmaLinux 10 and Rocky 10 are tested. See the platform support note in
+          README.md.
+      when: ansible_facts.os_family != "RedHat"
+
+    - name: Fail when Tailscale is enabled without an auth key
+      ansible.builtin.fail:
+        msg: >-
+          tailscale_enabled is true but no auth key was provided. Set
+          TAILSCALE_AUTH_KEY in secrets/secrets.enc.env and export it, or set
+          TAILSCALE_ENABLED=false.
+      when: tailscale_enabled | bool and tailscale_auth_key | length == 0
+
+  tasks:
+    - name: System preparation
+      ansible.builtin.import_tasks: 01-system-prep.yml
+      tags: [system]
+
+    - name: Firewall
+      ansible.builtin.import_tasks: 02-firewall.yml
+      tags: [firewall]
+
+    - name: Private network
+      ansible.builtin.import_tasks: 03-private-network.yml
+      when: tailscale_enabled | bool
+      tags: [network]
+
+    - name: SSH lockdown
+      ansible.builtin.import_tasks: 04-ssh-lockdown.yml
+      tags: [ssh]
+
+    - name: Docker
+      ansible.builtin.import_tasks: 05-docker.yml
+      tags: [docker]
+
+    - name: SOPS
+      ansible.builtin.import_tasks: 06-sops.yml
+      tags: [secrets]
+
+    - name: age
+      ansible.builtin.import_tasks: 07-age.yml
+      tags: [secrets]
+
+    - name: Secrets key
+      ansible.builtin.import_tasks: 08-secrets.yml
+      tags: [secrets]
+
+    - name: Deploy user profile
+      ansible.builtin.import_tasks: 09-profile.yml
+      tags: [profile]
+
+  handlers:
+    - name: restart sshd
+      ansible.builtin.systemd:
+        name: sshd
+        state: restarted
+
+    - name: restart docker
+      ansible.builtin.systemd:
+        name: docker
+        state: restarted
+
+    - name: restart fail2ban
+      ansible.builtin.systemd:
+        name: fail2ban
+        state: restarted

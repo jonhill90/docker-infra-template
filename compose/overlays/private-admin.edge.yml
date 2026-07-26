@@ -1,0 +1,20 @@
+# Restrict the edge stack's admin surfaces to the allowlisted CIDRs.
+#
+# Applied when PRIVATE_ADMIN_ENABLED=true. The `admin-allowlist` middleware is
+# defined in config/edge/dynamic/middlewares.yml.tmpl and carries whatever is in
+# ADMIN_ALLOWED_CIDRS — the Tailscale range by default, but nothing here is
+# Tailscale-specific.
+#
+# Labels use mapping syntax so these entries merge by key with the base file
+# rather than appending duplicates.
+
+services:
+  traefik:
+    labels:
+      traefik.http.routers.traefik.middlewares: "admin-allowlist@file,dashboard-auth@file"
+
+  portainer:
+    labels:
+      # Portainer has its own login, but it should not be reachable at all from
+      # outside the admin network.
+      traefik.http.routers.portainer.middlewares: "admin-allowlist@file"

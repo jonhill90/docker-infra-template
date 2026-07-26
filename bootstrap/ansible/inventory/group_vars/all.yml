@@ -1,0 +1,49 @@
+# Bootstrap variables.
+#
+# Defaults mirror .env, and every one can be overridden from the environment so
+# .env stays the single source of truth:
+#
+#   set -a && . ./.env && set +a
+#   ansible-playbook -i inventory/hosts.yml playbooks/bootstrap.yml
+#
+# scripts/bootstrap.sh does exactly that for you.
+
+# --- Identity ---------------------------------------------------------------
+project_name: "{{ lookup('env', 'PROJECT_NAME') | default('homelab', true) }}"
+deploy_user: "{{ lookup('env', 'DEPLOY_USER') | default('deploy', true) }}"
+deploy_home: "/home/{{ deploy_user }}"
+
+# Backups, secrets and any state the stacks keep on the host.
+data_root: "{{ lookup('env', 'DATA_ROOT') | default('/opt/' + project_name, true) }}"
+
+# --- Packages ---------------------------------------------------------------
+# Pinned so a bootstrap is reproducible. Bump deliberately.
+sops_version: "3.9.4"
+age_version: "1.2.1"
+
+# --- SSH --------------------------------------------------------------------
+ssh_port: "{{ lookup('env', 'SSH_PORT') | default('22', true) }}"
+ssh_permit_root_login: "no"
+ssh_password_authentication: "no"
+ssh_max_auth_tries: 3
+ssh_client_alive_interval: 300
+ssh_client_alive_count_max: 2
+
+# --- Firewall ---------------------------------------------------------------
+public_allowed_ports: "{{ (lookup('env', 'PUBLIC_ALLOWED_PORTS') | default('80/tcp,443/tcp', true)).split(',') }}"
+
+# --- Private admin network --------------------------------------------------
+tailscale_enabled: "{{ (lookup('env', 'TAILSCALE_ENABLED') | default('false', true)) | bool }}"
+tailscale_hostname: "{{ lookup('env', 'TAILSCALE_HOSTNAME') | default(project_name + '-vps', true) }}"
+tailscale_tags: "{{ lookup('env', 'TAILSCALE_TAGS') | default('tag:vps', true) }}"
+tailscale_auth_key: "{{ lookup('env', 'TAILSCALE_AUTH_KEY') | default('', true) }}"
+
+# CIDRs permitted to reach SSH once lockdown runs. Getting this wrong locks you
+# out, so playbook 04 refuses to run unless a private network is actually up.
+admin_allowed_cidrs: "{{ (lookup('env', 'ADMIN_ALLOWED_CIDRS') | default('100.64.0.0/10', true)).split(',') }}"
+
+# --- Backups ----------------------------------------------------------------
+backup_retention_days: "{{ lookup('env', 'BACKUP_RETENTION_DAYS') | default('7', true) }}"
+# The repository checkout on the host, from which backup cron runs the scripts.
+# Nothing clones it for you — see docs/runbooks/bootstrap.md.
+app_directory: "{{ data_root }}/app"

@@ -1,0 +1,54 @@
+# Traefik dynamic configuration — TEMPLATE.
+#
+# Rendered by scripts/render.sh into rendered/middlewares.yml, which is the
+# directory Traefik watches. Do not edit the rendered copy; it is overwritten
+# and gitignored. Variables use ${VAR} and are substituted from .env.
+#
+# This is the only Traefik config that is a file. Everything static is set as
+# TRAEFIK_* environment variables in compose/docker-compose.edge.yml, so that
+# no one has to hand-edit a config file to change their domain.
+
+http:
+  middlewares:
+    # Applied to every request on the websecure entrypoint.
+    security-headers:
+      headers:
+        frameDeny: true
+        browserXssFilter: true
+        contentTypeNosniff: true
+        forceSTSHeader: true
+        stsIncludeSubdomains: true
+        stsPreload: true
+        stsSeconds: 31536000
+        customFrameOptionsValue: "SAMEORIGIN"
+        customResponseHeaders:
+          # Infrastructure endpoints have no business in a search index.
+          X-Robots-Tag: "none,noarchive,nosnippet,notranslate,noimageindex"
+          # Suppress Traefik's Server header.
+          Server: ""
+
+    # Source-IP allowlist for admin surfaces, applied by the private-admin
+    # overlays when PRIVATE_ADMIN_ENABLED=true.
+    #
+    # NOTE: ipWhiteList is the Traefik v2 spelling. On v3 this becomes
+    # ipAllowList — change it here if you bump TRAEFIK_VERSION to v3.
+    admin-allowlist:
+      ipWhiteList:
+        sourceRange:
+${ADMIN_ALLOWED_CIDRS_YAML}
+
+    # Basic auth for the Traefik dashboard. The credentials file is written at
+    # deploy time from TRAEFIK_ADMIN_PASSWORD_HASH in the encrypted secrets.
+    dashboard-auth:
+      basicAuth:
+        usersFile: /etc/traefik/dynamic/.htpasswd
+
+    # Not applied by default — attach to your own routers as needed.
+    rate-limit:
+      rateLimit:
+        average: 100
+        period: 1s
+        burst: 50
+
+    compress:
+      compress: {}

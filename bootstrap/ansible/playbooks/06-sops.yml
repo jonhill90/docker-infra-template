@@ -1,0 +1,16 @@
+---
+# SOPS, used to decrypt secrets at deploy time.
+
+- name: Check whether SOPS is installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/sops
+  register: sops_binary
+
+- name: Install SOPS
+  ansible.builtin.get_url:
+    url: "https://github.com/getsops/sops/releases/download/v{{ sops_version }}/sops-v{{ sops_version }}.linux.amd64"
+    dest: /usr/local/bin/sops
+    owner: root
+    group: root
+    mode: '0755'
+  when: not sops_binary.stat.exists

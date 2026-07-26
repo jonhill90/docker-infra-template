@@ -1,0 +1,91 @@
+---
+# Core packages, the deploy user, directories and the backup cron.
+
+- name: Install core utilities
+  ansible.builtin.dnf:
+    name: [git, jq, tar, wget, vim, tmux, cronie]
+    state: present
+
+- name: Enable cron
+  ansible.builtin.systemd:
+    name: crond
+    enabled: true
+    state: started
+
+- name: Create deploy user
+  ansible.builtin.user:
+    name: "{{ deploy_user }}"
+    groups: wheel
+    append: true
+    shell: /bin/bash
+    create_home: true
+    home: "{{ deploy_home }}"
+    state: present
+
+- name: Create .ssh directory for the deploy user
+  ansible.builtin.file:
+    path: "{{ deploy_home }}/.ssh"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: '0700'
+
+# Without this the deploy user has no way in, and playbook 04 disables root
+# login — which would leave the host unreachable.
+- name: Copy authorized_keys from root to the deploy user
+  ansible.builtin.copy:
+    src: /root/.ssh/authorized_keys
+    dest: "{{ deploy_home }}/.ssh/authorized_keys"
+    remote_src: true
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: '0600'
+  failed_when: false
+
+- name: Grant passwordless sudo to the deploy user
+  ansible.builtin.lineinfile:
+    path: "/etc/sudoers.d/{{ deploy_user }}"
+    line: "{{ deploy_user }} ALL=(ALL) NOPASSWD:ALL"
+    create: true
+    validate: 'visudo -cf %s'
+    owner: root
+    group: root
+    mode: '0440'
+
+- name: Create data directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: '0755'
+  loop:
+    - "{{ data_root }}"
+    - "{{ data_root }}/backups"
+    - "{{ app_directory }}"
+
+# Runs from the checkout the user places at app_directory. Harmless until it
+# exists — cron logs the failure and moves on.
+- name: Configure the daily backup cron
+  ansible.builtin.cron:
+    name: "{{ project_name }}-daily-backup"
+    user: "{{ deploy_user }}"
+    hour: "3"
+    minute: "0"
+    job: >-
+      cd {{ app_directory }} &&
+      SOPS_AGE_KEY_FILE={{ data_root }}/secrets/keys/age.key
+      bash scripts/backup.sh backup all
+      >> {{ data_root }}/backups/cron.log 2>&1
+
+- name: Configure the weekly backup prune cron
+  ansible.builtin.cron:
+    name: "{{ project_name }}-backup-prune"
+    user: "{{ deploy_user }}"
+    weekday: "0"
+    hour: "4"
+    minute: "0"
+    job: >-
+      cd {{ app_directory }} &&
+      bash scripts/backup.sh prune {{ backup_retention_days }}
+      >> {{ data_root }}/backups/cron.log 2>&1

@@ -1,0 +1,79 @@
+---
+# Tailscale. Skipped entirely unless TAILSCALE_ENABLED=true.
+#
+# Nothing else in the template depends on Tailscale specifically — the admin
+# allowlist works with any CIDR. This is the implementation that is tested.
+
+- name: Check whether Tailscale is installed
+  ansible.builtin.stat:
+    path: /usr/bin/tailscale
+  register: tailscale_binary
+
+- name: Download the Tailscale installer
+  ansible.builtin.get_url:
+    url: https://tailscale.com/install.sh
+    dest: /tmp/tailscale-install.sh
+    mode: '0755'
+  when: not tailscale_binary.stat.exists
+
+- name: Run the Tailscale installer
+  ansible.builtin.command: sh /tmp/tailscale-install.sh
+  args:
+    creates: /usr/bin/tailscale
+  when: not tailscale_binary.stat.exists
+
+- name: Remove the installer
+  ansible.builtin.file:
+    path: /tmp/tailscale-install.sh
+    state: absent
+
+- name: Enable and start tailscaled
+  ansible.builtin.systemd:
+    name: tailscaled
+    enabled: true
+    state: started
+
+- name: Check the current Tailscale state
+  ansible.builtin.command: tailscale status
+  register: tailscale_status
+  changed_when: false
+  failed_when: false
+
+- name: Join the tailnet
+  ansible.builtin.command: >-
+    tailscale up
+    --authkey={{ tailscale_auth_key }}
+    --hostname={{ tailscale_hostname }}
+    --advertise-tags={{ tailscale_tags }}
+    --accept-routes
+    --ssh
+  when: "'Logged out' in tailscale_status.stdout or tailscale_status.rc != 0"
+  register: tailscale_join
+  changed_when: tailscale_join.rc == 0
+  failed_when:
+    - tailscale_join.rc != 0
+    - "'already logged in' not in (tailscale_join.stderr | default(''))"
+
+- name: Read the assigned Tailscale address
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_json
+  changed_when: false
+
+- name: Record the private IPv4 address
+  ansible.builtin.set_fact:
+    private_ipv4: >-
+      {{ (tailscale_json.stdout | from_json).Self.TailscaleIPs
+         | select('match', '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$') | first }}
+
+- name: Save the private address for later reference
+  ansible.builtin.copy:
+    content: "{{ private_ipv4 }}\n"
+    dest: "{{ data_root }}/.private_ip"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: '0644'
+
+# Printed so you can point DNS and future ansible runs at it.
+- name: Show the private address
+  ansible.builtin.debug:
+    msg: "PRIVATE_IP={{ private_ipv4 }}"
