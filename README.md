@@ -4,10 +4,13 @@ A single-host Docker Compose infrastructure template: Traefik with automatic
 TLS, Portainer, and a full Prometheus/Loki/Tempo/Grafana stack, with encrypted
 secrets, host bootstrap and volume backups already wired.
 
-Clone it, fill in one `.env`, deploy. Nothing is named after its origin.
+Press **Use this template**, fill in one `.env`, deploy. Nothing is named after
+its origin.
 
-**Status:** initial scaffolding. See [PRD.md](PRD.md) for scope and
-[SPEC.md](SPEC.md) for the design and its provenance.
+**Status:** v1. Verified end to end on Docker Desktop — routing, TLS wiring,
+metrics, logs, dashboards, backup restore and a full project rename. See
+[PRD.md](PRD.md) for scope and [SPEC.md](SPEC.md) for the design and its
+provenance.
 
 ---
 
@@ -24,6 +27,35 @@ added later without restructuring.
 
 The compose stacks themselves are portable — they run on any Docker host,
 including macOS Docker Desktop for local testing.
+
+---
+
+## Prerequisites
+
+On the machine you run the scripts from — your laptop, not the server:
+
+| Tool | Needed for |
+|---|---|
+| `docker` + Compose v2 | everything |
+| `sops`, `age` | encrypted secrets |
+| `envsubst` (gettext) | rendering Traefik and Prometheus config |
+| `jq` | parsing, and safe secret quoting |
+| `htpasswd` (apache2-utils) | the Traefik dashboard password hash |
+| `ansible-core` | only if you bootstrap a real host |
+
+```bash
+# macOS
+brew install sops age gettext jq ansible
+# httpd provides htpasswd
+brew install httpd
+
+# AlmaLinux / Rocky
+sudo dnf install -y jq gettext httpd-tools ansible-core
+# sops and age: download the release binaries from their GitHub projects
+```
+
+`bash scripts/preflight.sh` checks for these and names anything missing, so you
+do not have to get this list exactly right first time.
 
 ---
 
@@ -45,32 +77,90 @@ including macOS Docker Desktop for local testing.
 
 ---
 
-## Quick start
+## Quick start — a running stack on your laptop in ~5 minutes
 
-Local, on Docker Desktop, to see it work:
+This brings the whole thing up locally, with working hostnames and real HTTPS
+routing. No server, no domain, no DNS setup.
+
+**1. Configure.** The only trick worth knowing: `localtest.me` is a public
+domain whose every subdomain resolves to `127.0.0.1`, so hostname routing works
+with no `/etc/hosts` edit and no root.
 
 ```bash
 cp .env.example .env
-$EDITOR .env                       # set PROJECT_NAME, BASE_DOMAIN, ACME_EMAIL, DATA_ROOT
+```
 
-bash scripts/secrets.sh init       # generate the age keypair
+Edit `.env` and set these four:
+
+```ini
+PROJECT_NAME=mylab
+BASE_DOMAIN=localtest.me       # every *.localtest.me resolves to 127.0.0.1
+ACME_EMAIL=you@example.org     # NOT example.com — Let's Encrypt rejects it
+DATA_ROOT=/tmp/mylab           # anywhere writable, for backups
+```
+
+If ports 80/443 are already in use on your machine, set `HTTP_PORT` and
+`HTTPS_PORT` to any free ports. Preflight checks these and names the container
+holding them, so you do not have to guess — 8080 in particular is rarely free.
+
+**2. Create the secrets.**
+
+```bash
+bash scripts/secrets.sh init                              # age keypair + .sops.yaml
 cp secrets/secrets.enc.env.example secrets/secrets.env
-$EDITOR secrets/secrets.env        # set the Traefik hash and Grafana password
-sops -e secrets/secrets.env > secrets/secrets.enc.env && rm secrets/secrets.env
 
-bash scripts/preflight.sh          # validates everything before anything starts
+# Fill in the two required values:
+htpasswd -nbB admin 'choose-a-password' | cut -d: -f2     # -> TRAEFIK_ADMIN_PASSWORD_HASH
+openssl rand -base64 24                                   # -> GRAFANA_ADMIN_PASSWORD
+$EDITOR secrets/secrets.env
+
+bash scripts/secrets.sh encrypt                           # encrypts, then shreds the plaintext
+```
+
+**3. Check, then deploy.**
+
+```bash
+bash scripts/preflight.sh          # fails loudly, naming anything wrong
 bash scripts/deploy.sh edge
 bash scripts/deploy.sh observability
 bash scripts/ops.sh health
 ```
 
-On a real host, bootstrap it first:
+**4. Open it.** Certificates are self-signed locally, so your browser will warn
+— that is expected, see below.
+
+- Grafana — `https://grafana.localtest.me` (`admin` + your Grafana password)
+- Portainer — `https://portainer.localtest.me` (creates its admin on first visit)
+- Traefik dashboard — `https://traefik.localtest.me` (`admin` + the password you hashed)
+
+If you changed `HTTPS_PORT`, add it to those URLs — `https://grafana.localtest.me:9443`.
+
+**5. Stop it.** `ops.sh down` never deletes volumes.
 
 ```bash
-bash scripts/bootstrap.sh <host-ip>
+bash scripts/ops.sh down     # stop, keep data
+bash scripts/ops.sh reset    # stop and DELETE this project's volumes (prompts)
 ```
 
-Full walkthrough: [docs/runbooks/bootstrap.md](docs/runbooks/bootstrap.md).
+### Why the browser warns locally
+
+Nothing can answer an ACME challenge for `127.0.0.1`, so no real certificate is
+issued and Traefik serves its own self-signed one. Routing, auth and everything
+else still work. Real certificates need a real hostname — see below.
+
+## Going to a real host
+
+```bash
+ansible-galaxy collection install -r bootstrap/ansible/requirements.yml
+bash scripts/bootstrap.sh <host-ip>     # bare host -> hardened Docker host
+```
+
+Then put your checkout on the host and deploy from there — deploys run on the
+host, not from your laptop. Full walkthrough:
+[docs/runbooks/bootstrap.md](docs/runbooks/bootstrap.md).
+
+Set `BASE_DOMAIN` to a domain you control, point its DNS at the host, and leave
+`ACME_CA_SERVER` on staging until everything works.
 
 ---
 
