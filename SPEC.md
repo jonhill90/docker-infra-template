@@ -825,7 +825,8 @@ must be CI-and-preflight input only, never mounted into a container.
 ## 12. Comparison with the reference implementation's local-dev work
 
 After this template was extracted, the reference deployment independently built
-a local-development mode (its JON-41/42/43). The two solve overlapping problems
+a local-development mode (its JON-41/42/43, identifiers from the upstream
+project's retired Linear workspace). The two solve overlapping problems
 and the influence ran both ways — it adopted this repository's
 `check_env_surface.py` wholesale. What follows is what was taken back, and what
 was deliberately not.

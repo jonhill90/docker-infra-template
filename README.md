@@ -283,3 +283,9 @@ provider provisioning, and runtime secret delivery via OpenBao. See
 
 Extracted from a working production deployment. Component-level provenance is
 recorded in [SPEC.md](SPEC.md) §2.
+
+`JON-###` identifiers in this repository's early commit messages and in
+[SPEC.md](SPEC.md) refer to issues in the upstream deployment's Linear
+workspace, which was retired as a tracker on 2026-07-26 in favour of GitHub
+Issues. **They are not GitHub issue numbers**, and they are not resolvable from
+this repository — they are pointers into the upstream project's history.
