@@ -8,6 +8,11 @@ domain, network name or path, it is the wrong change. Parameterize it instead.
 
 Everything below follows from that.
 
+## Issue tracking
+
+Issues live in this repository's GitHub Issues. For what `JON-###` means where
+it appears in the history, see [Provenance](README.md#provenance).
+
 ## Adding a stack
 
 Add `compose/docker-compose.<name>.yml`. That is the whole procedure — stacks
