@@ -4,7 +4,7 @@
 # directly. Nothing here does anything the scripts do not.
 
 .DEFAULT_GOAL := help
-.PHONY: help preflight validate render bootstrap deploy deploy-all verify \
+.PHONY: help preflight validate verify-functional render bootstrap deploy deploy-all verify \
         health ps logs restart backup backup-list backup-prune restore \
         secrets-init secrets-view secrets-update secrets-edit lint clean
 
@@ -25,6 +25,9 @@ preflight: ## Validate configuration before deploying
 
 validate: ## Static validation (compose, config surface, render)
 	@bash scripts/validate.sh
+
+verify-functional: ## Full functional matrix on the local Docker daemon (~6 min)
+	@bash scripts/verify-functional.sh
 
 lint: ## Shellcheck the scripts
 	@shellcheck -x --severity=error scripts/*.sh && echo "shellcheck clean"

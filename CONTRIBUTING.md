@@ -71,8 +71,16 @@ shellcheck -x --severity=error scripts/*.sh
 cd bootstrap/ansible && ansible-playbook -i inventory/hosts.yml playbooks/bootstrap.yml --syntax-check
 ```
 
-Anything touching compose or the config surface should also be brought up
-locally on Docker Desktop, not just parsed.
+Anything touching compose, routing, secrets or the config surface must also run
+the functional matrix, which deploys for real and asserts on real responses:
+
+```bash
+bash scripts/verify-functional.sh     # ~6 minutes, tears itself down
+```
+
+`validate.sh` only proves the YAML parses. Every bug found while building this
+template — a middleware not attached, a healthcheck probing a disabled endpoint,
+a restore that silently did nothing — passed `validate.sh` and failed here.
 
 ## What CI enforces
 
