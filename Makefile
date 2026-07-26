@@ -5,10 +5,12 @@
 
 .DEFAULT_GOAL := help
 .PHONY: help preflight validate verify-functional verify-dns render bootstrap deploy deploy-all verify \
-        health ps logs restart backup backup-list backup-prune restore \
+        health ps logs restart down reset backup backup-list backup-prune restore \
         secrets-init secrets-view secrets-update secrets-edit lint clean
 
 STACK ?= edge
+# down/reset default to every stack; pass STACK_ARG=<name> to scope them
+STACK_ARG ?=
 
 help: ## Show this help
 	@echo "docker-infra-template"
@@ -67,6 +69,12 @@ logs: ## Tail a container — make logs CONTAINER=<name>
 
 restart: ## Restart a stack — make restart STACK=<name>
 	@bash scripts/ops.sh restart $(STACK)
+
+down: ## Stop containers and networks. Volumes are KEPT.
+	@bash scripts/ops.sh down $(STACK_ARG)
+
+reset: ## down, then DELETE this project's volumes (destructive, prompts)
+	@bash scripts/ops.sh reset $(STACK_ARG)
 
 # --- Backups ----------------------------------------------------------------
 

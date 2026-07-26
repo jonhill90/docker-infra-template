@@ -114,6 +114,7 @@ services:
       timeout: 10s
       retries: 3
     labels:
+      infra-template.project: ${PROJECT_NAME}
       traefik.enable: "true"
       traefik.http.routers.grafana.rule: Host(`${GRAFANA_HOST}.${BASE_DOMAIN}`)
       traefik.http.routers.grafana.entrypoints: "websecure"
