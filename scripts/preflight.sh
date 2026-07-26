@@ -179,6 +179,49 @@ fi
 
 # ---------------------------------------------------------------------------
 echo ""
+echo "Host ports"
+# ---------------------------------------------------------------------------
+# Traefik binds these on the host. If something already has them, the deploy
+# fails with "Bind for 0.0.0.0:8080 failed: port is already allocated" from
+# Docker, which says nothing about which of your stacks is responsible. Catch
+# it here instead, before anything is created.
+port_free() {
+    python3 - "$1" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("0.0.0.0", int(sys.argv[1])))
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+}
+
+for _spec in "HTTP_PORT:${HTTP_PORT:-80}" "HTTPS_PORT:${HTTPS_PORT:-443}"; do
+    _name="${_spec%%:*}"; _port="${_spec##*:}"
+    if [[ -z "$_port" ]]; then
+        fail "$_name is not set"
+    elif port_free "$_port"; then
+        pass "$_name=$_port is free"
+    else
+        # shellcheck disable=SC2016  # Go template braces, not a shell expansion
+        _fmt='{{.Names}}\t{{.Ports}}'
+        _holder="$(docker ps --format "$_fmt" 2>/dev/null | grep ":${_port}->" | cut -f1 | head -1)"
+        if [[ "$_holder" == "${PROJECT_NAME}-"* ]]; then
+            # Our own stack is already up. Re-running preflight against a
+            # running deployment is normal; do not report it as a clash.
+            pass "$_name=$_port is held by this deployment ('$_holder') — already running"
+        else
+            fail "$_name=$_port is already in use${_holder:+ by container $_holder}" \
+                 "Stop whatever holds it, or set $_name to a free port in .env."
+        fi
+    fi
+done
+
+# ---------------------------------------------------------------------------
+echo ""
 echo "Secrets"
 # ---------------------------------------------------------------------------
 if [[ "$SKIP_SECRETS" == true ]]; then
