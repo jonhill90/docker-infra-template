@@ -1,0 +1,63 @@
+# Tier-2 DNS-01: the httpreq sidecar.
+#
+# Applied by scripts/deploy.sh when ACME_DNS_PROVIDER=httpreq.
+#
+# Tier 1 is Traefik's ~100 built-in lego DNS providers, configured purely by
+# environment variable — if yours is one of those, set ACME_DNS_PROVIDER to it
+# and you never need this file. Tier 2 exists for providers lego does not
+# support. Hostinger is the motivating case: the deployment this template was
+# extracted from runs on it, and without this sidecar that deployment cannot
+# issue certificates for any hostname on a private address.
+#
+# `httpreq` is itself a standard lego provider, so nothing here forks or
+# patches Traefik — it just points Traefik at an endpoint that speaks the
+# protocol.
+#
+# The sidecar is on the edge network and publishes no ports. It is reachable
+# from Traefik and from nothing else.
+
+services:
+  traefik:
+    environment:
+      # Where lego sends /present and /cleanup.
+      HTTPREQ_ENDPOINT: http://${PROJECT_NAME}-dns-httpreq:8080
+      # Leave unset (default mode) so lego computes the TXT value itself. The
+      # sidecar supports RAW too, but there is no reason to take on that
+      # arithmetic when lego has already done it.
+      HTTPREQ_MODE: ""
+      HTTPREQ_POLLING_INTERVAL: "${ACME_DNS_POLL_INTERVAL:-10}"
+      HTTPREQ_PROPAGATION_TIMEOUT: "${ACME_DNS_PROPAGATION_TIMEOUT:-300}"
+      HTTPREQ_USERNAME: "${HTTPREQ_USERNAME:-}"
+      HTTPREQ_PASSWORD: "${HTTPREQ_PASSWORD:-}"
+    depends_on:
+      dns-httpreq:
+        condition: service_healthy
+
+  dns-httpreq:
+    build:
+      context: ../services/dns-httpreq
+      dockerfile: Dockerfile
+    image: ${PROJECT_NAME}/dns-httpreq:latest
+    container_name: ${PROJECT_NAME}-dns-httpreq
+    restart: unless-stopped
+    networks:
+      - edge
+    environment:
+      # The zone this sidecar is allowed to write into. Challenge names outside
+      # it are rejected — see record_name_for() in app.py.
+      BASE_DOMAIN: ${BASE_DOMAIN}
+      DNS_PROVIDER: ${DNS_HTTPREQ_DRIVER}
+      DNS_TTL: "${DNS_HTTPREQ_TTL:-120}"
+      LOG_LEVEL: "${DNS_HTTPREQ_LOG_LEVEL:-INFO}"
+      # Optional shared secret between Traefik and the sidecar. Both halves
+      # come from the encrypted secrets file.
+      HTTPREQ_USERNAME: "${HTTPREQ_USERNAME:-}"
+      HTTPREQ_PASSWORD: "${HTTPREQ_PASSWORD:-}"
+      # Provider credentials, injected by `sops exec-env` at deploy time.
+      HOSTINGER_API_KEY: "${HOSTINGER_API_KEY:-}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s

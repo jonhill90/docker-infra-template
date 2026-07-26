@@ -46,6 +46,19 @@ other.
 Wire it into `stack_compose_args()` in `scripts/_common.sh` behind the `.env`
 flag that enables it.
 
+## Adding a DNS provider driver
+
+`services/dns-httpreq/drivers/<name>.py`, subclass `Driver`, implement
+`set_txt` and `delete_txt`, register in `drivers/__init__.py`. Add a row to the
+driver table in `docs/reference/tls.md`.
+
+`set_txt` gets the **complete** desired value set for a name, not one value —
+an apex+wildcard certificate puts two challenges at the same record. Replace,
+never append. Both methods must be idempotent; ACME clients retry.
+
+Run `bash scripts/verify-dns-httpreq.sh` afterwards. It issues a real
+certificate through the sidecar against a local Pebble instance.
+
 ## Shell scripts
 
 - `set -euo pipefail`, always.

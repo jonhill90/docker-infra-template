@@ -118,6 +118,14 @@ stack_compose_args() {
         while read -r overlay; do
             [[ -n "$overlay" ]] && args+=(-f "$overlay")
         done < <(add_overlay dns-01 "$stack")
+
+        # Tier 2: providers lego has no driver for are served by our own
+        # sidecar, which speaks lego's httpreq protocol.
+        if [[ "${ACME_DNS_PROVIDER}" == "httpreq" ]]; then
+            while read -r overlay; do
+                [[ -n "$overlay" ]] && args+=(-f "$overlay")
+            done < <(add_overlay dns-httpreq "$stack")
+        fi
     fi
 
     if [[ "${PRIVATE_ADMIN_ENABLED:-false}" == "true" ]]; then

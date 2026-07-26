@@ -30,10 +30,18 @@ Provider support comes in two tiers:
 - **Tier 1 (v1):** Traefik's native lego DNS-01 providers — Cloudflare, Route53,
   DigitalOcean, and roughly a hundred others — selected and credentialed
   entirely by environment variable. No code in this repository.
-- **Tier 2 (deferred):** an optional `httpreq` sidecar for providers lego does
-  not support. `httpreq` is itself a standard lego provider that POSTs
-  challenge records to an arbitrary HTTP endpoint, so a sidecar drops in without
-  forking Traefik. Hostinger is the motivating case and the first driver.
+- **Tier 2 (shipped):** an optional `httpreq` sidecar for providers lego does
+  not support, at `services/dns-httpreq/`. `httpreq` is itself a standard lego
+  provider that POSTs challenge records to an arbitrary HTTP endpoint, so the
+  sidecar drops in without forking Traefik. Hostinger is the motivating case
+  and the first driver — and not an academic one: the deployment this template
+  was extracted from runs on Hostinger, so without tier 2 the template cannot
+  issue certificates on its own origin host.
+
+  Enabled with `ACME_DNS_PROVIDER=httpreq` plus `DNS_HTTPREQ_DRIVER=<driver>`;
+  `scripts/deploy.sh` then layers in `compose/overlays/dns-httpreq.edge.yml`.
+  Adding a provider is one module under `services/dns-httpreq/drivers/`
+  implementing two methods.
 
 ### 1.2 Private network overlay: optional, first-class when on
 
@@ -88,7 +96,7 @@ between declared secrets and actual `${VAR}` references in compose files.
 │   ├── docker-compose.observability.yml   # Prometheus, Loki, Tempo, Grafana, collectors
 │   └── overlays/
 │       ├── private-admin.yml              # binds admin routers to the private address
-│       ├── dns-httpreq.yml                # deferred: tier-2 DNS sidecar
+│       ├── dns-httpreq.edge.yml           # tier-2 DNS sidecar
 │       └── vault.yml                      # deferred: OpenBao
 │
 ├── config/
@@ -200,12 +208,12 @@ implementation, not a decision for this document.
 | Private-admin overlay | Binds admin routers to the private address and applies the allowlist middleware | new; from the `tailscale-only` middleware at `platform/edge/dynamic/middlewares.yml:35` |
 | Tailscale bootstrap | Installs `tailscaled`, joins the tailnet, records the assigned IP | `infra/ansible/playbooks/03-tailscale.yml` |
 | DNS-01 via native lego provider | Certificates for private hostnames | env-var configuration only; no Hill90 equivalent (Hill90 uses the sidecar) |
+| `httpreq` DNS sidecar (`services/dns-httpreq/`) | DNS-01 for providers lego has no driver for; Hostinger driver included | generalized from `Hill90/services/dns-manager/app.py` |
 
 ### Deferred
 
 | Component | Why deferred | Port from |
 |---|---|---|
-| `httpreq` DNS sidecar | Only needed for providers lego does not support | `Hill90/services/dns-manager/` |
 | OpenBao | Unseal, AppRoles, boot ordering, sync job — too much for a first run | `Hill90/scripts/vault.sh`, `Hill90/platform/vault/` |
 | Deploy workflow | Needs a settled SSH/secrets story for the consumer's own repo | `Hill90/.github/workflows/reusable-deploy-service.yml` |
 

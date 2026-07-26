@@ -32,6 +32,13 @@ jobs:
       - name: Validate compose, config surface and rendering
         run: bash scripts/validate.sh
 
+      # The sidecar's unit tests need no Docker and no network, so they belong
+      # in CI. The end-to-end issuance test (scripts/verify-dns-httpreq.sh)
+      # pulls Pebble and builds an image, so it stays a local command.
+      - name: DNS-01 sidecar unit tests
+        working-directory: services/dns-httpreq
+        run: python3 -m unittest discover -s tests -t . -v
+
       - name: Shellcheck
         run: |
           sudo apt-get update -qq
@@ -81,7 +88,8 @@ jobs:
           # surviving reference outside a provenance note is a bug.
           if grep -rin "hill90" --include="*.yml" --include="*.yaml" \
                --include="*.sh" --include="*.tmpl" --include="*.env*" \
-               compose/ config/ scripts/ bootstrap/ 2>/dev/null; then
+               --include="*.py" --include="Dockerfile" \
+               compose/ config/ scripts/ bootstrap/ services/ 2>/dev/null; then
             echo "::error::origin-specific name found in shipped files"
             exit 1
           fi
